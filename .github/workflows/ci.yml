@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run Python unittest suite
+        run: python3 -m unittest discover -s tests -v
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Syntax-check Worker API
+        run: node --check worker/roofline_api.js
+      - name: Run Worker API security regression checks
+        run: |
+          node -e '
+          import("./worker/roofline_api.js").then(async ({ default: w }) => {
+            const post = (body) => w.fetch(new Request("http://localhost/v1/analyze", {
+              method: "POST", headers: { "Content-Type": "application/json" }, body
+            }));
+            const r1 = await post(JSON.stringify({ model: "toString", gpu: "h100-80gb" }));
+            const r2 = await post(JSON.stringify({ model: "llama-3.1-70b", gpu: "b200-192gb", context_len: "abc" }));
+            const r3 = await post(JSON.stringify({ pad: "x".repeat(20000) }));
+            const r4 = await post(JSON.stringify({ model: "llama-3.1-70b", gpu: "b200-192gb", context_len: 131072, concurrency: 4 }));
+            if (r1.status !== 400 || r2.status !== 400 || r3.status !== 413 || r4.status !== 200) {
+              throw new Error(`Unexpected statuses: ${r1.status}, ${r2.status}, ${r3.status}, ${r4.status}`);
+            }
+            console.log("CI_SECURITY_CHECKS_PASSED");
+          });
+          '
