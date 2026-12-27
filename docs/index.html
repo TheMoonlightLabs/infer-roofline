@@ -90,6 +90,10 @@
   </div>
 
   <div class="verdict" id="verdict"></div>
+  <div style="display:flex;gap:10px;margin-bottom:14px;flex-wrap:wrap;">
+    <button id="copyMd" style="background:var(--accent);color:#0b0f17;border:0;border-radius:6px;padding:8px 14px;font-weight:600;cursor:pointer;">Copy Markdown Roofline Table</button>
+    <span id="copyStatus" style="color:var(--ok);font-size:0.85rem;align-self:center;"></span>
+  </div>
 
   <table>
     <thead>
@@ -193,7 +197,28 @@ function render() {
       <td><span class="pill ${r.ok ? 'ok' : 'bad'}">${r.ok ? 'PASS' : 'FAIL'}</span></td>
     </tr>
   `).join("");
+  window.__lastMarkdown = [
+    `### infer-roofline: ${document.getElementById("model").value} on ${numGpus}x ${document.getElementById("gpu").value} (${ctx/1024}K ctx, ${dtype.toUpperCase()}, ${attn.toUpperCase()})`,
+    `**Verdict:** ${verdict}`,
+    ``,
+    `| Concurrency | Regime | KV Cache (GB) | VRAM Spill (GB) | Decode ITL (ms) | Agg. tok/s | SLA |`,
+    `|---:|---|---:|---:|---:|---:|:---:|`,
+    ...rows.map(r => `| ${r.c} | \`${r.regime}\` | ${r.kvGb.toFixed(2)} | ${r.spill.toFixed(2)} | ${r.itl.toFixed(2)} | ${r.agg.toFixed(1)} | ${r.ok ? 'PASS' : 'FAIL'} |`),
+    ``,
+    `_Generated with [infer-roofline](https://themoonlightlabs.github.io/infer-roofline/)_`
+  ].join("\n");
 }
+
+document.getElementById("copyMd").addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText(window.__lastMarkdown || "");
+    const el = document.getElementById("copyStatus");
+    el.textContent = "Copied Markdown table for X/HN/GitHub PRs!";
+    setTimeout(() => { el.textContent = ""; }, 2500);
+  } catch {
+    document.getElementById("copyStatus").textContent = "Copy failed (clipboard blocked)";
+  }
+});
 
 document.querySelectorAll("select,input").forEach(el => el.addEventListener("input", render));
 render();
