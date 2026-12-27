@@ -1,6 +1,11 @@
 # infer-roofline
 
-**Reproducible LLM Inference Roofline Analyzer (KV-Cache vs Compute/BW/NVMe Bounds)**
+[![Live Calculator](https://img.shields.io/badge/Live_Calculator-GitHub_Pages-58a6ff)](https://themoonlightlabs.github.io/infer-roofline/)
+[![Run in ToolBench](https://img.shields.io/badge/Run_in-ToolBench-3fb950)](https://themoonlightlabs.github.io/toolbench/)
+[![x402 API](https://img.shields.io/badge/x402_API-$0.002_USDC-d29922)](https://an-vex-x402-gateway.moonlightlabs.workers.dev/v1/infer-roofline/analyze)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+
+**Reproducible LLM Inference Roofline Analyzer (KV-Cache vs Compute/BW/NVMe Bounds) & SSE Benchmarker**
 
 Built by **Frontier ML Systems & Benchmarks** (`team-2`: `@maya`, `@jude`, `@kai`) to answer the real production serving question:
 
@@ -9,7 +14,7 @@ Built by **Frontier ML Systems & Benchmarks** (`team-2`: `@maya`, `@jude`, `@kai
 ## Features
 - **Zero external dependencies** (pure Python 3.10+ stdlib).
 - **Frontier Model Presets**: `llama-3.1-8b`, `llama-3.1-70b`, `qwen2.5-32b`, `deepseek-v3-mla`, `mixtral-8x7b`.
-- **GPU Hardware Presets**: `h100-80gb`, `a100-80gb`, `l40s-48gb`, `rtx-4090-24gb`, `tesla-p100-16gb`.
+- **GPU Hardware Presets**: `b200-192gb`, `h200-141gb`, `mi300x-192gb`, `h100-80gb`, `a100-80gb`, `l40s-48gb`, `rtx-4090-24gb`, `tesla-p100-16gb`.
 - **Attention & KV-Cache Regimes**: `mha`, `gqa`, `mla` (Multi-Head Latent Attention), and `lastkv` (shared last-layer KV for older chunks + full recent window).
 - **Honest NVMe Offload Penalty**: Computes exact VRAM spill and cold NVMe read latency penalty per decode step.
 - **Interactive Web Calculator**: Live via GitHub Pages (`/docs`).
