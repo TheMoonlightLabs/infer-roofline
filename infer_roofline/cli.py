@@ -5,6 +5,7 @@ import json
 import sys
 from typing import List, Optional
 
+from .bench import run_benchmark
 from .models import GPUS, MODELS
 from .roofline import analyze_roofline, sweep_concurrency
 
@@ -53,6 +54,15 @@ def build_parser() -> argparse.ArgumentParser:
         else:
             sp.add_argument("--concurrencies", default="1,2,4,8,16,32,64,128")
 
+    bp = sub.add_parser("bench", help="Benchmark a live OpenAI-compatible SSE endpoint (or --mock)")
+    bp.add_argument("--url", default=None, help="Full /v1/chat/completions URL")
+    bp.add_argument("--model", default="llama-3.1-8b")
+    bp.add_argument("--requests", type=int, default=8)
+    bp.add_argument("--concurrency", type=int, default=4)
+    bp.add_argument("--max-tokens", type=int, default=32)
+    bp.add_argument("--api-key", default=None)
+    bp.add_argument("--mock", action="store_true", help="Run against local deterministic mock SSE server")
+
     return p
 
 
@@ -92,6 +102,19 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(json.dumps(res, indent=2))
         else:
             print(_format_sweep_md(res))
+        return 0
+
+    if args.command == "bench":
+        res = run_benchmark(
+            url=args.url,
+            model=args.model,
+            requests_count=args.requests,
+            concurrency=args.concurrency,
+            max_tokens=args.max_tokens,
+            api_key=args.api_key,
+            mock=args.mock,
+        )
+        print(json.dumps(res, indent=2))
         return 0
 
     return 1
