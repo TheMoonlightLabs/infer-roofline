@@ -94,6 +94,30 @@ MODELS: Dict[str, ModelConfig] = {
 }
 
 GPUS: Dict[str, GPUConfig] = {
+    "b200-192gb": GPUConfig(
+        name="NVIDIA B200 SXM6 192GB",
+        vram_gb=192.0,
+        fp16_tflops=2250.0,
+        fp8_tflops=4500.0,
+        mem_bw_gb_s=8000.0,
+        nvme_bw_gb_s=14.0,
+    ),
+    "h200-141gb": GPUConfig(
+        name="NVIDIA H200 SXM5 141GB",
+        vram_gb=141.0,
+        fp16_tflops=989.0,
+        fp8_tflops=1979.0,
+        mem_bw_gb_s=4800.0,
+        nvme_bw_gb_s=7.0,
+    ),
+    "mi300x-192gb": GPUConfig(
+        name="AMD Instinct MI300X 192GB",
+        vram_gb=192.0,
+        fp16_tflops=1307.0,
+        fp8_tflops=2614.0,
+        mem_bw_gb_s=5300.0,
+        nvme_bw_gb_s=7.0,
+    ),
     "h100-80gb": GPUConfig(
         name="NVIDIA H100 SXM5 80GB",
         vram_gb=80.0,
