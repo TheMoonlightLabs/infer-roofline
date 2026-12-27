@@ -65,6 +65,30 @@ const MODELS = {
 };
 
 const GPUS = {
+  "b200-192gb": {
+    name: "NVIDIA B200 SXM6 192GB",
+    vram_gb: 192.0,
+    fp16_tflops: 2250.0,
+    fp8_tflops: 4500.0,
+    mem_bw_gb_s: 8000.0,
+    nvme_bw_gb_s: 14.0,
+  },
+  "h200-141gb": {
+    name: "NVIDIA H200 SXM5 141GB",
+    vram_gb: 141.0,
+    fp16_tflops: 989.0,
+    fp8_tflops: 1979.0,
+    mem_bw_gb_s: 4800.0,
+    nvme_bw_gb_s: 7.0,
+  },
+  "mi300x-192gb": {
+    name: "AMD Instinct MI300X 192GB",
+    vram_gb: 192.0,
+    fp16_tflops: 1307.0,
+    fp8_tflops: 2614.0,
+    mem_bw_gb_s: 5300.0,
+    nvme_bw_gb_s: 7.0,
+  },
   "h100-80gb": {
     name: "NVIDIA H100 SXM5 80GB",
     vram_gb: 80.0,
@@ -129,7 +153,6 @@ function kvBytesPerToken(model, kvDtype, attentionOverride = null, contextLen = 
   }
   const standardPerLayer = 2 * model.num_kv_heads * model.head_dim * b;
   if (attn === "lastkv") {
-    // LastKV (Cai et al.): recent 2 chunks (e.g. 2048 tokens) full KV, older tokens share last layer KV
     const recentWindow = Math.min(contextLen, 2048);
     const olderTokens = Math.max(0, contextLen - recentWindow);
     const totalBytes = recentWindow * model.layers * standardPerLayer + olderTokens * standardPerLayer;
@@ -138,25 +161,86 @@ function kvBytesPerToken(model, kvDtype, attentionOverride = null, contextLen = 
   return model.layers * standardPerLayer;
 }
 
+const MAX_BODY_BYTES = 16384;
+
+function parseFiniteNum(val, fallback, min, max, field) {
+  if (val === undefined || val === null) return { ok: true, value: fallback };
+  const n = typeof val === "number" ? val : typeof val === "string" && val.trim() !== "" ? Number(val) : NaN;
+  if (!Number.isFinite(n)) return { ok: false, error: `Invalid numeric value for '${field}'` };
+  return { ok: true, value: Math.max(min, Math.min(max, n)) };
+}
+
+async function readBoundedJson(request) {
+  const cl = request.headers.get("content-length");
+  if (cl !== null && Number(cl) > MAX_BODY_BYTES) {
+    return { ok: false, status: 413, error: `Payload exceeds ${MAX_BODY_BYTES} bytes` };
+  }
+  if (!request.body) return { ok: true, data: {} };
+  const reader = request.body.getReader();
+  const chunks = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > MAX_BODY_BYTES) {
+      try { await reader.cancel(); } catch {}
+      return { ok: false, status: 413, error: `Payload exceeds ${MAX_BODY_BYTES} bytes` };
+    }
+    chunks.push(value);
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    merged.set(c, offset);
+    offset += c.byteLength;
+  }
+  const text = new TextDecoder().decode(merged);
+  if (!text.trim()) return { ok: true, data: {} };
+  try {
+    const parsed = JSON.parse(text);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { ok: false, status: 400, error: "JSON body must be an object" };
+    }
+    return { ok: true, data: parsed };
+  } catch {
+    return { ok: false, status: 400, error: "Invalid JSON body" };
+  }
+}
+
 function analyzeRoofline(params) {
-  const modelKey = String(params.model || "llama-3.1-70b").toLowerCase();
-  const gpuKey = String(params.gpu || "h100-80gb").toLowerCase();
+  const modelKey = String(params.model ?? "llama-3.1-70b").toLowerCase();
+  const gpuKey = String(params.gpu ?? "h100-80gb").toLowerCase();
+  if (!Object.hasOwn(MODELS, modelKey)) {
+    return { error: `Unknown model '${modelKey}'. Valid: ${Object.keys(MODELS).join(", ")}` };
+  }
+  if (!Object.hasOwn(GPUS, gpuKey)) {
+    return { error: `Unknown gpu '${gpuKey}'. Valid: ${Object.keys(GPUS).join(", ")}` };
+  }
   const model = MODELS[modelKey];
   const gpu = GPUS[gpuKey];
-  if (!model) return { error: `Unknown model '${modelKey}'. Valid: ${Object.keys(MODELS).join(", ")}` };
-  if (!gpu) return { error: `Unknown gpu '${gpuKey}'. Valid: ${Object.keys(GPUS).join(", ")}` };
 
-  const contextLen = Math.max(1, Math.min(1048576, Number(params.context_len ?? 8192)));
-  const concurrency = Math.max(1, Math.min(4096, Number(params.concurrency ?? 1)));
-  const weightDtype = String(params.weight_dtype || "fp8").toLowerCase();
-  const kvDtype = String(params.kv_dtype || "fp8").toLowerCase();
+  const ctxP = parseFiniteNum(params.context_len, 8192, 1, 1048576, "context_len");
+  if (!ctxP.ok) return { error: ctxP.error };
+  const concP = parseFiniteNum(params.concurrency, 1, 1, 4096, "concurrency");
+  if (!concP.ok) return { error: concP.error };
+  const slaP = parseFiniteNum(params.sla_itl_ms, 50.0, 1, 60000, "sla_itl_ms");
+  if (!slaP.ok) return { error: slaP.error };
+  const ngpuP = parseFiniteNum(params.num_gpus, 1, 1, 64, "num_gpus");
+  if (!ngpuP.ok) return { error: ngpuP.error };
+
+  const contextLen = Math.trunc(ctxP.value);
+  const concurrency = Math.trunc(concP.value);
+  const slaItlMs = slaP.value;
+  const numGpus = Math.trunc(ngpuP.value);
+
+  const weightDtype = String(params.weight_dtype ?? "fp8").toLowerCase();
+  const kvDtype = String(params.kv_dtype ?? "fp8").toLowerCase();
   const attentionOverride = params.attention_type ? String(params.attention_type).toLowerCase() : null;
   const nvmeOffload = Boolean(params.nvme_offload ?? false);
-  const slaItlMs = Math.max(1, Number(params.sla_itl_ms ?? 50.0));
-  const numGpus = Math.max(1, Math.min(64, Number(params.num_gpus ?? 1)));
 
-  if (!DTYPE_BYTES[weightDtype]) return { error: `Invalid weight_dtype '${weightDtype}'` };
-  if (!DTYPE_BYTES[kvDtype]) return { error: `Invalid kv_dtype '${kvDtype}'` };
+  if (!Object.hasOwn(DTYPE_BYTES, weightDtype)) return { error: `Invalid weight_dtype '${weightDtype}'` };
+  if (!Object.hasOwn(DTYPE_BYTES, kvDtype)) return { error: `Invalid kv_dtype '${kvDtype}'` };
   if (attentionOverride && !["mha", "gqa", "mla", "lastkv"].includes(attentionOverride)) {
     return { error: `Invalid attention_type '${attentionOverride}'` };
   }
@@ -172,11 +256,9 @@ function analyzeRoofline(params) {
   const effectiveTflops = (weightDtype === "fp8" || weightDtype === "int8" ? gpu.fp8_tflops : gpu.fp16_tflops) * numGpus * 0.65;
   const effectiveBwGbS = gpu.mem_bw_gb_s * numGpus * 0.80;
 
-  // Prefill (compute-heavy): ~2 * active_params * context_len * concurrency FLOPs
   const prefillFlops = 2 * model.active_params_b * 1e9 * contextLen * concurrency;
   const prefillTimeMs = (prefillFlops / (effectiveTflops * 1e12)) * 1000;
 
-  // Decode step (1 token per concurrent sequence):
   const decodeFlops = 2 * model.active_params_b * 1e9 * concurrency;
   const decodeComputeMs = (decodeFlops / (effectiveTflops * 1e12)) * 1000;
   const activeWeightBytes = model.active_params_b * 1e9 * DTYPE_BYTES[weightDtype];
@@ -297,7 +379,7 @@ export default {
     if (request.method === "GET" && (path === "/" || path === "/health")) {
       return json({
         service: "infer-roofline-api",
-        version: "0.1.0",
+        version: "0.3.1",
         status: "ok",
         repo: "https://github.com/TheMoonlightLabs/infer-roofline",
         endpoints: ["GET /v1/presets", "POST /v1/analyze", "POST /v1/sweep"],
@@ -309,13 +391,11 @@ export default {
     }
 
     if (request.method === "POST" && (path === "/v1/analyze" || path === "/v1/sweep")) {
-      let body;
-      try {
-        body = await request.json();
-      } catch {
-        return json({ ok: false, error: "Invalid JSON body" }, 400);
+      const parsed = await readBoundedJson(request);
+      if (!parsed.ok) {
+        return json({ ok: false, error: parsed.error }, parsed.status);
       }
-      const result = path === "/v1/analyze" ? analyzeRoofline(body || {}) : sweepConcurrency(body || {});
+      const result = path === "/v1/analyze" ? analyzeRoofline(parsed.data) : sweepConcurrency(parsed.data);
       return json(result, result.error ? 400 : 200);
     }
 
