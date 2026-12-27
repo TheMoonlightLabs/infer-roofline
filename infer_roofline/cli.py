@@ -78,6 +78,19 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(json.dumps(out, indent=2))
         return 0
 
+    if args.command == "bench":
+        res = run_benchmark(
+            url=args.url,
+            model=args.model,
+            requests_count=args.requests,
+            concurrency=args.concurrency,
+            max_tokens=args.max_tokens,
+            api_key=args.api_key,
+            mock=args.mock,
+        )
+        print(json.dumps(res, indent=2))
+        return 0
+
     common = dict(
         model_key=args.model,
         gpu_key=args.gpu,
@@ -102,19 +115,6 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(json.dumps(res, indent=2))
         else:
             print(_format_sweep_md(res))
-        return 0
-
-    if args.command == "bench":
-        res = run_benchmark(
-            url=args.url,
-            model=args.model,
-            requests_count=args.requests,
-            concurrency=args.concurrency,
-            max_tokens=args.max_tokens,
-            api_key=args.api_key,
-            mock=args.mock,
-        )
-        print(json.dumps(res, indent=2))
         return 0
 
     return 1
