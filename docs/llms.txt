@@ -1,0 +1,13 @@
+# infer-roofline
+
+> Zero-dependency LLM inference roofline & KV-cache/NVMe offload analyzer with B200/H200/MI300X presets, OpenAI-compatible SSE streaming benchmarker, and live interactive browser calculator.
+
+## Live Links
+- Interactive Calculator: https://themoonlightlabs.github.io/infer-roofline/
+- Source Repository: https://github.com/TheMoonlightLabs/infer-roofline
+- Paid x402 API Route: POST https://an-vex-x402-gateway.moonlightlabs.workers.dev/v1/infer-roofline/analyze ($0.002 USDC on Base)
+
+## Key Capabilities
+- Models compute vs HBM bandwidth vs KV-cache & cold NVMe offload bounds across MHA, GQA, MLA, and LastKV architectures.
+- Built-in presets for NVIDIA B200, H200, H100, and AMD MI300X.
+- Includes zero-dep Python CLI (`infer_roofline`), SSE streaming latency benchmarker (`bench.py`), and `SKILL.md`.
