@@ -44,6 +44,9 @@
     </label>
     <label>GPU
       <select id="gpu">
+        <option value="b200-192gb">B200 SXM6 192GB</option>
+        <option value="h200-141gb">H200 SXM5 141GB</option>
+        <option value="mi300x-192gb">AMD MI300X 192GB</option>
         <option value="h100-80gb" selected>H100 SXM5 80GB</option>
         <option value="a100-80gb">A100 SXM4 80GB</option>
         <option value="l40s-48gb">L40S 48GB</option>
@@ -124,6 +127,9 @@ const MODELS = {
   "mixtral-8x7b": { layers:32, num_heads:32, num_kv_heads:8, head_dim:128, active_b:12.9, total_b:46.7, attn:"gqa", mla:0 }
 };
 const GPUS = {
+  "b200-192gb": { vram:192, fp16:2250, fp8:4500, bw:8000, nvme:14.0 },
+  "h200-141gb": { vram:141, fp16:989, fp8:1979, bw:4800, nvme:7.0 },
+  "mi300x-192gb": { vram:192, fp16:1307, fp8:2614, bw:5300, nvme:7.0 },
   "h100-80gb": { vram:80, fp16:989, fp8:1979, bw:3350, nvme:7.0 },
   "a100-80gb": { vram:80, fp16:312, fp8:312, bw:2039, nvme:7.0 },
   "l40s-48gb": { vram:48, fp16:362, fp8:733, bw:864, nvme:6.5 },
