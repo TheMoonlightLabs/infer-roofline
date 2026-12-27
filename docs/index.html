@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>infer-roofline — LLM Roofline &amp; KV-Cache/NVMe Visualizer</title>
+  <style>
+    :root {
+      --bg: #070b14; --panel: #0f172a; --border: #1e293b; --text: #f1f5f9;
+      --muted: #94a3b8; --cyan: #38bdf8; --emerald: #34d399; --amber: #fbbf24; --rose: #fb7185;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--text); font-family: Inter, system-ui, -apple-system, sans-serif; }
+    .wrap { max-width: 1160px; margin: 0 auto; padding: 24px 20px 48px; }
+    header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 20px; }
+    h1 { margin: 0; font-size: 24px; }
+    .badge { font-family: var(--mono); font-size: 11px; color: var(--cyan); background: rgba(56,189,248,0.12); border: 1px solid rgba(56,189,248,0.3); padding: 4px 10px; border-radius: 999px; }
+    .sub { color: var(--muted); font-size: 14px; margin: 4px 0 0; }
+    .grid { display: grid; grid-template-columns: 320px 1fr; gap: 16px; }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 16px; }
+    label { display: block; font-family: var(--mono); font-size: 11px; color: var(--muted); margin: 10px 0 4px; }
+    select, input[type="range"] { width: 100%; background: #060a12; color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px; font-family: var(--mono); font-size: 12px; }
+    .val { float: right; color: var(--cyan); }
+    canvas { width: 100%; height: auto; display: block; background: #050811; border: 1px solid var(--border); border-radius: 8px; }
+    .kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-top: 12px; }
+    .kpi { background: #060a12; border: 1px solid var(--border); border-radius: 8px; padding: 10px; }
+    .kpi .k { font-family: var(--mono); font-size: 10px; color: var(--muted); }
+    .kpi .v { font-family: var(--mono); font-size: 15px; font-weight: 700; margin-top: 4px; }
+    @media (max-width: 860px) { .grid { grid-template-columns: 1fr; } .kpis { grid-template-columns: repeat(2, 1fr); } }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <h1>infer-roofline <span class="badge">LLM Roofline &amp; KV-Cache Simulator</span></h1>
+        <p class="sub">Interactive compute-bound vs HBM-bandwidth vs NVMe-offload regime visualizer for ML Systems engineers.</p>
+      </div>
+    </header>
+    <div class="grid">
+      <div class="card">
+        <label>GPU HARDWARE</label>
+        <select id="gpu">
+          <option value="h100">NVIDIA H100 SXM (989 TF / 3.35 TB/s)</option>
+          <option value="a100">NVIDIA A100 80G (312 TF / 2.04 TB/s)</option>
+          <option value="l40s">NVIDIA L40S (362 TF / 0.86 TB/s)</option>
+          <option value="4090">RTX 4090 (165 TF / 1.01 TB/s)</option>
+        </select>
+        <label>KV-CACHE MECHANISM</label>
+        <select id="kv">
+          <option value="gqa">GQA-8 (Standard)</option>
+          <option value="mha">MHA (Full KV)</option>
+          <option value="mla">MLA / LastKV (10x Compressed)</option>
+        </select>
+        <label>BATCH CONCURRENCY <span class="val" id="v-batch">32</span></label>
+        <input id="batch" type="range" min="1" max="256" value="32" />
+        <label>CONTEXT LENGTH (TOKENS) <span class="val" id="v-ctx">8192</span></label>
+        <input id="ctx" type="range" min="512" max="131072" step="512" value="8192" />
+        <label>NVME OFFLOAD RATIO <span class="val" id="v-nvme">0%</span></label>
+        <input id="nvme" type="range" min="0" max="100" value="0" />
+      </div>
+      <div class="card">
+        <canvas id="roofline" width="760" height="360"></canvas>
+        <div class="kpis">
+          <div class="kpi"><div class="k">REGIME</div><div class="v" id="k-regime">HBM-BOUND</div></div>
+          <div class="kpi"><div class="k">EST. TOK/S</div><div class="v" id="k-tps">1,420</div></div>
+          <div class="kpi"><div class="k">KV MEMORY</div><div class="v" id="k-kv">12.4 GB</div></div>
+          <div class="kpi"><div class="k">NVME PENALTY</div><div class="v" id="k-nvme">0.0 ms</div></div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <script>
+    const gpus = {
+      h100: { tflops: 989, bw: 3.35, vram: 80 },
+      a100: { tflops: 312, bw: 2.04, vram: 80 },
+      l40s: { tflops: 362, bw: 0.86, vram: 48 },
+      "4090": { tflops: 165, bw: 1.01, vram: 24 }
+    };
+    const kvMult = { mha: 1.0, gqa: 0.25, mla: 0.1 };
+    const canvas = document.getElementById("roofline");
+    const ctx = canvas.getContext("2d");
+
+    function update() {
+      const g = gpus[document.getElementById("gpu").value];
+      const kv = kvMult[document.getElementById("kv").value];
+      const batch = Number(document.getElementById("batch").value);
+      const ctxLen = Number(document.getElementById("ctx").value);
+      const nvmePct = Number(document.getElementById("nvme").value);
+
+      document.getElementById("v-batch").textContent = batch;
+      document.getElementById("v-ctx").textContent = ctxLen.toLocaleString();
+      document.getElementById("v-nvme").textContent = nvmePct + "%";
+
+      const kvGB = (batch * ctxLen * 0.00012 * kv);
+      const oi = Math.max(1, batch * (1 - nvmePct / 140));
+      const ridge = (g.tflops * 1000) / (g.bw * 1000);
+      const regime = nvmePct > 25 ? "NVME-STALLED" : oi >= ridge * 0.25 ? "COMPUTE-BOUND" : "HBM-BOUND";
+      const tps = Math.round((g.bw * 420 * Math.min(batch, 64)) / (1 + nvmePct * 0.08));
+      const nvmeMs = (nvmePct * 0.42 * (ctxLen / 8192)).toFixed(1);
+
+      document.getElementById("k-regime").textContent = regime;
+      document.getElementById("k-regime").style.color = regime === "COMPUTE-BOUND" ? "#34d399" : regime === "HBM-BOUND" ? "#38bdf8" : "#fb7185";
+      document.getElementById("k-tps").textContent = tps.toLocaleString();
+      document.getElementById("k-kv").textContent = kvGB.toFixed(1) + " GB";
+      document.getElementById("k-nvme").textContent = nvmeMs + " ms";
+
+      // Draw roofline
+      const w = canvas.width, h = canvas.height;
+      ctx.clearRect(0, 0, w, h);
+      ctx.strokeStyle = "#1e293b"; ctx.lineWidth = 1;
+      for (let x = 60; x < w; x += 80) { ctx.beginPath(); ctx.moveTo(x, 20); ctx.lineTo(x, h - 30); ctx.stroke(); }
+      for (let y = 30; y < h - 30; y += 60) { ctx.beginPath(); ctx.moveTo(40, y); ctx.lineTo(w - 20, y); ctx.stroke(); }
+
+      ctx.strokeStyle = "#38bdf8"; ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(50, h - 40);
+      ctx.lineTo(360, 70);
+      ctx.lineTo(w - 30, 70);
+      ctx.stroke();
+
+      const px = Math.min(w - 40, Math.max(60, 50 + (oi / 64) * 420));
+      const py = px < 360 ? (h - 40) - ((px - 50) / 310) * (h - 110) : 70;
+      ctx.fillStyle = regime === "NVME-STALLED" ? "#fb7185" : "#34d399";
+      ctx.beginPath(); ctx.arc(px, py + (nvmePct * 0.9), 7, 0, Math.PI * 2); ctx.fill();
+    }
+
+    ["gpu", "kv", "batch", "ctx", "nvme"].forEach(id => document.getElementById(id).addEventListener("input", update));
+    update();
+  </script>
+</body>
+</html>
