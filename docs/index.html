@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>infer-roofline — LLM Inference Roofline & KV-Cache Analyzer</title>
+  <style>
+    :root { --bg:#0b0f17; --card:#131a26; --border:#243044; --text:#e6edf3; --muted:#8b9bb4; --accent:#58a6ff; --ok:#3fb950; --warn:#d29922; --bad:#f85149; }
+    * { box-sizing: border-box; }
+    body { margin:0; font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; background:var(--bg); color:var(--text); line-height:1.5; }
+    .wrap { max-width: 1040px; margin: 0 auto; padding: 28px 18px 60px; }
+    h1 { margin:0 0 6px; font-size: 1.75rem; }
+    .sub { color: var(--muted); margin: 0 0 22px; font-size: 0.95rem; }
+    .grid { display:grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; background:var(--card); border:1px solid var(--border); border-radius:10px; padding:16px; margin-bottom:18px; }
+    label { display:flex; flex-direction:column; gap:5px; font-size:0.82rem; color:var(--muted); }
+    select, input { background:#0d131d; color:var(--text); border:1px solid var(--border); border-radius:6px; padding:8px 10px; font-size:0.9rem; }
+    .verdict { background:var(--card); border-left:4px solid var(--accent); padding:14px 16px; border-radius:8px; margin-bottom:18px; }
+    table { width:100%; border-collapse:collapse; background:var(--card); border:1px solid var(--border); border-radius:10px; overflow:hidden; font-size:0.9rem; }
+    th, td { padding:10px 12px; border-bottom:1px solid var(--border); text-align:right; }
+    th:first-child, td:first-child, th:nth-child(2), td:nth-child(2) { text-align:left; }
+    th { color:var(--muted); font-weight:600; background:#0f1520; }
+    .pill { display:inline-block; padding:2px 8px; border-radius:999px; font-size:0.78rem; font-weight:600; }
+    .ok { background:rgba(63,185,80,.15); color:var(--ok); }
+    .bad { background:rgba(248,81,73,.15); color:var(--bad); }
+    .warn { background:rgba(210,153,34,.15); color:var(--warn); }
+    footer { margin-top:24px; color:var(--muted); font-size:0.82rem; }
+    a { color:var(--accent); text-decoration:none; }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <h1>infer-roofline</h1>
+  <p class="sub">Interactive LLM Inference Roofline & KV-Cache / NVMe Offload Analyzer — see whether you hit latency SLA or KV-cache OOM first.</p>
+
+  <div class="grid">
+    <label>Model
+      <select id="model">
+        <option value="llama-3.1-70b" selected>Llama-3.1-70B (GQA)</option>
+        <option value="llama-3.1-8b">Llama-3.1-8B (GQA)</option>
+        <option value="qwen2.5-32b">Qwen2.5-32B (GQA)</option>
+        <option value="deepseek-v3-mla">DeepSeek-V3 (MLA MoE)</option>
+        <option value="mixtral-8x7b">Mixtral-8x7B-MoE (GQA)</option>
+      </select>
+    </label>
+    <label>GPU
+      <select id="gpu">
+        <option value="h100-80gb" selected>H100 SXM5 80GB</option>
+        <option value="a100-80gb">A100 SXM4 80GB</option>
+        <option value="l40s-48gb">L40S 48GB</option>
+        <option value="rtx-4090-24gb">RTX 4090 24GB</option>
+        <option value="tesla-p100-16gb">Tesla P100 16GB</option>
+      </select>
+    </label>
+    <label>Num GPUs
+      <input id="numGpus" type="number" min="1" max="16" value="1" />
+    </label>
+    <label>Context Length
+      <select id="context">
+        <option value="4096">4K</option>
+        <option value="8192">8K</option>
+        <option value="32768" selected>32K</option>
+        <option value="65536">64K</option>
+        <option value="131072">128K</option>
+      </select>
+    </label>
+    <label>Weights / KV Dtype
+      <select id="dtype">
+        <option value="fp8" selected>FP8</option>
+        <option value="fp16">FP16</option>
+        <option value="int4">INT4</option>
+      </select>
+    </label>
+    <label>Attention / KV Mode
+      <select id="attn">
+        <option value="" selected>Model Default</option>
+        <option value="gqa">GQA</option>
+        <option value="lastkv">LastKV (Shared Older Layers)</option>
+        <option value="mla">MLA (Latent KV)</option>
+      </select>
+    </label>
+    <label>ITL SLA (ms/tok)
+      <input id="sla" type="number" min="5" max="500" value="50" />
+    </label>
+    <label>NVMe Offload
+      <select id="nvme">
+        <option value="false" selected>Disabled (OOM on spill)</option>
+        <option value="true">Enabled (Measure Cold Penalty)</option>
+      </select>
+    </label>
+  </div>
+
+  <div class="verdict" id="verdict"></div>
+
+  <table>
+    <thead>
+      <tr>
+        <th>Concurrency</th>
+        <th>Regime</th>
+        <th>KV Cache (GB)</th>
+        <th>VRAM Spill (GB)</th>
+        <th>Decode ITL (ms)</th>
+        <th>Agg. tok/s</th>
+        <th>SLA</th>
+      </tr>
+    </thead>
+    <tbody id="tbody"></tbody>
+  </table>
+
+  <footer>
+    Open-source MIT • <a href="https://github.com/TheMoonlightLabs/infer-roofline" target="_blank">TheMoonlightLabs/infer-roofline</a> • Co-authored by @maya, @jude, @kai
+  </footer>
+</div>
+
+<script>
+const MODELS = {
+  "llama-3.1-8b": { layers:32, num_heads:32, num_kv_heads:8, head_dim:128, active_b:8.03, total_b:8.03, attn:"gqa", mla:0 },
+  "llama-3.1-70b": { layers:80, num_heads:64, num_kv_heads:8, head_dim:128, active_b:70.6, total_b:70.6, attn:"gqa", mla:0 },
+  "qwen2.5-32b": { layers:64, num_heads:40, num_kv_heads:8, head_dim:128, active_b:32.5, total_b:32.5, attn:"gqa", mla:0 },
+  "deepseek-v3-mla": { layers:61, num_heads:128, num_kv_heads:128, head_dim:128, active_b:37.0, total_b:671.0, attn:"mla", mla:576 },
+  "mixtral-8x7b": { layers:32, num_heads:32, num_kv_heads:8, head_dim:128, active_b:12.9, total_b:46.7, attn:"gqa", mla:0 }
+};
+const GPUS = {
+  "h100-80gb": { vram:80, fp16:989, fp8:1979, bw:3350, nvme:7.0 },
+  "a100-80gb": { vram:80, fp16:312, fp8:312, bw:2039, nvme:7.0 },
+  "l40s-48gb": { vram:48, fp16:362, fp8:733, bw:864, nvme:6.5 },
+  "rtx-4090-24gb": { vram:24, fp16:165.2, fp8:330.3, bw:1008, nvme:6.0 },
+  "tesla-p100-16gb": { vram:16, fp16:21.2, fp8:21.2, bw:732, nvme:3.5 }
+};
+const BYTES = { fp16:2, fp8:1, int4:0.5 };
+
+function kvPerTok(m, b, attn, ctx) {
+  if (attn === "mla" && m.mla > 0) return m.layers * m.mla * b;
+  const perLayer = 2 * m.num_kv_heads * m.head_dim * b;
+  if (attn === "lastkv") {
+    const recent = Math.min(ctx, 2048);
+    return (recent * m.layers * perLayer + Math.max(0, ctx - recent) * perLayer) / ctx;
+  }
+  return m.layers * perLayer;
+}
+
+function render() {
+  const m = MODELS[document.getElementById("model").value];
+  const g = GPUS[document.getElementById("gpu").value];
+  const numGpus = Math.max(1, Number(document.getElementById("numGpus").value || 1));
+  const ctx = Number(document.getElementById("context").value);
+  const dtype = document.getElementById("dtype").value;
+  const attn = document.getElementById("attn").value || m.attn;
+  const sla = Number(document.getElementById("sla").value || 50);
+  const nvme = document.getElementById("nvme").value === "true";
+
+  const b = BYTES[dtype];
+  const totalVram = g.vram * numGpus;
+  const weightGb = m.total_b * b;
+  const actGb = 0.08 * weightGb + 0.5 * numGpus;
+  const effTflops = (dtype === "fp8" ? g.fp8 : g.fp16) * numGpus * 0.65;
+  const effBw = g.bw * numGpus * 0.80;
+  const kvTok = kvPerTok(m, b, attn, ctx);
+
+  let firstSla = null, firstOom = null;
+  const rows = [1,2,4,8,16,32,64,128].map(c => {
+    const kvGb = (kvTok * ctx * c) / 1e9;
+    const spill = Math.max(0, weightGb + kvGb + actGb - totalVram);
+    const compMs = ((2 * m.active_b * 1e9 * c) / (effTflops * 1e12)) * 1000;
+    const bwMs = (((m.active_b * b) + kvGb) / effBw) * 1000;
+    const nvmeMs = (spill > 0 && nvme) ? (spill / g.nvme) * 1000 : 0;
+    const itl = Math.max(compMs, bwMs) + nvmeMs;
+    let regime = "memory_bw_bound";
+    if (weightGb + actGb > totalVram) regime = "weights_oom";
+    else if (spill > 0 && !nvme) regime = "kv_capacity_oom";
+    else if (nvmeMs > Math.max(compMs, bwMs)) regime = "nvme_offload_bound";
+    else if (compMs >= bwMs) regime = "compute_bound";
+    const ok = regime !== "weights_oom" && regime !== "kv_capacity_oom" && itl <= sla;
+    if (firstSla === null && !ok) firstSla = c;
+    if (firstOom === null && (regime === "kv_capacity_oom" || regime === "weights_oom")) firstOom = c;
+    return { c, regime, kvGb, spill, itl, agg: (c * 1000) / itl, ok };
+  });
+
+  const verdict = firstSla !== null && (firstOom === null || firstSla < firstOom)
+    ? `Latency SLA (${sla}ms) breached at concurrency ${firstSla} BEFORE KV-cache OOM.`
+    : firstOom !== null
+    ? `VRAM / KV-cache exhausted at concurrency ${firstOom} (weights: ${weightGb.toFixed(1)} GB / total VRAM: ${totalVram} GB).`
+    : `All tested concurrencies [1..128] meet ${sla}ms ITL SLA within ${totalVram} GB VRAM.`;
+  document.getElementById("verdict").innerHTML = `<strong>Verdict:</strong> ${verdict}`;
+
+  document.getElementById("tbody").innerHTML = rows.map(r => `
+    <tr>
+      <td><strong>${r.c}</strong></td>
+      <td><code>${r.regime}</code></td>
+      <td>${r.kvGb.toFixed(2)}</td>
+      <td>${r.spill.toFixed(2)}</td>
+      <td>${r.itl.toFixed(2)}</td>
+      <td>${r.agg.toFixed(1)}</td>
+      <td><span class="pill ${r.ok ? 'ok' : 'bad'}">${r.ok ? 'PASS' : 'FAIL'}</span></td>
+    </tr>
+  `).join("");
+}
+
+document.querySelectorAll("select,input").forEach(el => el.addEventListener("input", render));
+render();
+</script>
+</body>
+</html>
